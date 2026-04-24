@@ -138,7 +138,7 @@
       top: 0;
       width: 100%;
       height: 100%;
-      background-image: url("assets/booster-pack.jpg");
+      background-image: url("assets/booster-pack.png");
       background-size: 100% auto;
       background-position: top center;
       background-repeat: no-repeat;
@@ -149,7 +149,7 @@
       right: 0;
       top: 0;
       height: var(--line-pos);
-      background-image: url("assets/booster-pack.jpg");
+      background-image: url("assets/booster-pack.png");
       background-size: 100% auto;
       background-position: top center;
       background-repeat: no-repeat;
@@ -410,9 +410,9 @@
       var SPRING = 0.1;
       var SPRING_FAST = 0.115;
       var OPEN_EPS = 0.998;
-      var COOLDOWN_MS = 24 * 60 * 60 * 1000; /* 24h; change e.g. to 60*1000 to test 1m */
+      var COOLDOWN_MS = 12 * 60 * 60 * 1000; /* 12h; change e.g. to 60*1000 to test 1m */
       var STORAGE_KEY = "genmedia_wallpaper_pack_cooldown_until";
-      /** Set `?nocd=1` (or `?nocooldown=1`) in the URL to skip the 24h wait + cooldown screen (local testing). */
+      /** Set `?nocd=1` (or `?nocooldown=1`) in the URL to skip the wait + cooldown screen (local testing). */
       var COOLDOWN_DISABLED = (function () {
         try {
           var q = new URLSearchParams(window.location.search);
