@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
+  <title>Wallpaper</title>
+  <style>
+    @font-face {
+      font-family: "HAL Timezone Mono";
+      src: url("fonts/HALTimezoneMonoUnlicensed-Regular.otf") format("opentype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      font-family: "HAL Timezone Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+      background: #0f1115;
+      color: #e8e8e8;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+    .wrap {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem 1.5rem;
+      position: relative;
+    }
+    body.body--cooldown .pack-scene {
+      display: none;
+    }
+    .cooldown {
+      display: none;
+    }
+    body.body--cooldown .cooldown {
+      display: flex;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: #0f1115;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 1.5rem 1.25rem;
+    }
+    .cooldown__text {
+      margin: 0;
+      font-size: 0.875rem;
+      line-height: 1.55;
+      color: #e0e0e0;
+      max-width: 26rem;
+    }
+    .cooldown__time {
+      display: inline;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.06em;
+    }
+
+    .pack-scene {
+      --line-pos: 16%;
+      --separation: 10px; /* per half, total gap = ~2* at full split */
+      --pack-w: min(260px, 86vw);
+      width: var(--pack-w);
+      position: relative;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .pack {
+      /* 0 = closed, 1 = max vertical separation; driven by L–R tear progress */
+      --split: 0;
+      position: relative;
+      width: 100%;
+      aspect-ratio: 657 / 1024;
+      border-radius: 8px;
+      overflow: visible;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+    /** Full art, clipped: bottom half of card (moves down when torn) */
+    .pack__botCluster {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      z-index: 0;
+      pointer-events: none;
+      transform: translateY(calc(var(--separation) * var(--split, 0)));
+      transition: transform 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+      will-change: transform;
+    }
+    /** Top half: foil + strip + line (moves up when torn) */
+    .pack__topCluster {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      z-index: 1;
+      pointer-events: none;
+      transform: translateY(calc(-1 * var(--separation) * var(--split, 0)));
+      transition: transform 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+      will-change: transform;
+    }
+    .pack--spring-locked .pack__topCluster,
+    .pack--spring-locked .pack__botCluster {
+      transition: none !important;
+    }
+    .pack__half {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      pointer-events: none;
+    }
+    .pack__half--top {
+      clip-path: inset(0 0 calc(100% - var(--line-pos)) 0);
+    }
+    .pack__half--bot {
+      clip-path: inset(var(--line-pos) 0 0 0);
+    }
+    .pack__art {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      background-image: url("assets/booster-pack.jpg");
+      background-size: 100% auto;
+      background-position: top center;
+      background-repeat: no-repeat;
+    }
+    .pack__strip {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: var(--line-pos);
+      background-image: url("assets/booster-pack.jpg");
+      background-size: 100% auto;
+      background-position: top center;
+      background-repeat: no-repeat;
+      z-index: 2;
+      pointer-events: none;
+      will-change: clip-path, transform;
+      transform: translateZ(0);
+      backface-visibility: hidden;
+      clip-path: inset(0 0 0 0);
+      transition: clip-path 0.16s cubic-bezier(0.22, 0.9, 0.35, 1), filter 0.2s ease;
+    }
+    .pack--spring-locked .pack__strip {
+      transition: none !important;
+    }
+    .pack__strip--drag {
+      filter: drop-shadow(2px 0 6px rgba(0, 0, 0, 0.25));
+    }
+    @keyframes packTearLinePulse {
+      0%,
+      100% {
+        opacity: 1;
+        box-shadow:
+          0 0 2px 0 rgba(255, 255, 255, 0.95) inset,
+          0 0 6px 1px rgba(255, 255, 255, 0.65),
+          0 0 16px 3px rgba(240, 248, 255, 0.45),
+          0 0 28px 8px rgba(220, 235, 255, 0.2);
+        filter: brightness(1);
+      }
+      50% {
+        opacity: 0.95;
+        box-shadow:
+          0 0 2px 1px rgba(255, 255, 255, 1) inset,
+          0 0 10px 2px rgba(255, 255, 255, 0.8),
+          0 0 24px 6px rgba(250, 255, 255, 0.6),
+          0 0 40px 14px rgba(200, 230, 255, 0.35);
+        filter: brightness(1.12);
+      }
+    }
+    .pack__tearLine {
+      position: absolute;
+      top: var(--line-pos);
+      left: 0;
+      right: 0;
+      height: 3px;
+      margin-top: -1.5px;
+      border-radius: 2px;
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.55) 0%,
+        rgba(255, 255, 255, 0.95) 50%,
+        rgba(255, 255, 255, 0.55) 100%
+      );
+      z-index: 4;
+      pointer-events: none;
+      animation: packTearLinePulse 2.2s ease-in-out infinite;
+    }
+    .pack__drag {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: calc(var(--line-pos) + 12px);
+      z-index: 5;
+      cursor: grab;
+      touch-action: none;
+      background: transparent;
+    }
+    .pack__drag:active,
+    .pack--dragging .pack__drag {
+      cursor: grabbing;
+    }
+    .pack--locked .pack__drag { pointer-events: none; cursor: default; }
+    .pack--nopeers { opacity: 0.4; }
+    .pack--nopeers .pack__drag { pointer-events: none; cursor: not-allowed; }
+    /**
+     * Organic “tear” burst (PTCG-style): soft core, god-rays, bokeh, lavender sheen up / warm down.
+     * `left`/`top` = pointer; translate(-50%,-50%) centers the burst on the contact point.
+     */
+    @keyframes packCursorBeamBurn {
+      0%,
+      100% {
+        filter: saturate(1.08) brightness(1.02);
+      }
+      50% {
+        filter: saturate(1.22) brightness(1.08);
+      }
+    }
+    @keyframes packBeamRaysWobble {
+      0%,
+      100% { transform: translate(-50%, -50%) rotate(0deg) scale(1); }
+      33% { transform: translate(-50%, -50%) rotate(2.2deg) scale(1.02); }
+      66% { transform: translate(-50%, -50%) rotate(-1.2deg) scale(1.01); }
+    }
+    @keyframes packBeamBokehShift {
+      0%,
+      100% { opacity: 0.85; }
+      50% { opacity: 1; }
+    }
+    .pack__cursorBeam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 128px;
+      height: 128px;
+      margin: 0;
+      /* Center on pointer; 0.25 scale = 75% smaller (area ~ line-of-sight) */
+      transform: translate(-50%, -50%) scale(0.25);
+      transform-origin: center center;
+      pointer-events: none;
+      z-index: 6;
+      opacity: 0;
+      transition: opacity 0.1s ease;
+      will-change: left, top, opacity;
+      /* Match shadow paint to a circle, not a square box */
+      border-radius: 50%;
+      background: transparent;
+      /* Soft outer bloom only — tight stops read as a hard ring; core comes from ::before */
+      box-shadow:
+        0 0 18px 10px rgba(255, 248, 230, 0.45),
+        0 0 42px 24px rgba(200, 230, 255, 0.28);
+      /* Golden bokeh / ember dots (non-rect, scattered) */
+      --s1: 3.2px; --s2: 2.1px; --s3: 2.5px; --s4: 1.5px; --s5: 1.8px;
+    }
+    .pack__cursorBeam::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 108%;
+      height: 108%;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        /* Lavender sheen up into the header (reference top glow) */
+        radial-gradient(ellipse 52% 48% at 50% 4%,
+          rgba(210, 200, 255, 0.5) 0%,
+          rgba(190, 170, 255, 0.15) 38%,
+          transparent 70%),
+        /* Warm haze and lime diagonal energy downward */
+        radial-gradient(ellipse 80% 58% at 50% 108%,
+          rgba(255, 215, 140, 0.2) 0%,
+          rgba(200, 255, 190, 0.08) 32%,
+          transparent 60%),
+        /* Soft air around core (volumetric) */
+        radial-gradient(ellipse 72% 68% at 50% 50%,
+          rgba(255, 255, 255, 0.55) 0%,
+          rgba(255, 248, 220, 0.2) 38%,
+          rgba(200, 235, 255, 0.1) 55%,
+          transparent 72%),
+        /* A few out-of-focus sparkles */
+        radial-gradient(circle var(--s1) at 18% 64%, rgba(255, 210, 120, 0.95) 0%, transparent 100%),
+        radial-gradient(circle var(--s2) at 82% 38%, rgba(255, 255, 220, 0.6) 0%, transparent 100%),
+        radial-gradient(circle var(--s3) at 64% 78%, rgba(255, 200, 100, 0.8) 0%, transparent 100%),
+        radial-gradient(circle var(--s4) at 30% 28%, rgba(255, 230, 190, 0.45) 0%, transparent 100%),
+        radial-gradient(circle var(--s5) at 50% 88%, rgba(255, 200, 140, 0.5) 0%, transparent 100%);
+      filter: blur(0.4px) saturate(1.15);
+      mix-blend-mode: screen;
+    }
+    .pack__cursorBeam::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 125%;
+      height: 125%;
+      transform: translate(-50%, -50%);
+      z-index: 1;
+      pointer-events: none;
+      border-radius: 50%;
+      /* Irregular god-rays: conic slivers + strong blur = organic, not a strip */
+      background: repeating-conic-gradient(
+        from 186deg at 50% 50%,
+        rgba(255, 255, 255, 0) 0deg 4.2deg,
+        rgba(255, 255, 255, 0.35) 4.6deg 5.2deg,
+        rgba(200, 255, 200, 0) 5.2deg 11deg,
+        rgba(255, 245, 200, 0) 11deg 14deg,
+        rgba(255, 255, 255, 0.2) 14.5deg 15deg,
+        rgba(255, 255, 255, 0) 15deg 20deg
+      );
+      filter: blur(4px) saturate(1.2) brightness(1.05);
+      mix-blend-mode: soft-light;
+      opacity: 0.75;
+    }
+    .pack--dragging .pack__cursorBeam {
+      opacity: 1;
+      animation: packCursorBeamBurn 1.3s ease-in-out infinite, packBeamBokehShift 2.4s ease-in-out infinite;
+    }
+    .pack--dragging .pack__cursorBeam::after {
+      animation: packBeamRaysWobble 2.8s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pack__topCluster,
+      .pack__botCluster { transition: none; }
+      .pack__strip { filter: none; transition: none; }
+      .pack__cursorBeam {
+        display: none;
+        animation: none;
+      }
+      .pack__tearLine {
+        animation: none;
+        filter: none;
+        box-shadow:
+          0 0 1px 0 rgba(255, 255, 255, 0.85) inset,
+          0 0 5px 1px rgba(255, 255, 255, 0.5),
+          0 0 16px 4px rgba(230, 240, 255, 0.3);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div
+      class="pack-scene"
+      id="scene"
+      role="group"
+      aria-label="Wallpaper pack. Drag along the glowing line to tear the top open."
+    >
+      <div class="pack" id="pack">
+        <div class="pack__botCluster" id="packBot" aria-hidden="true">
+          <div class="pack__half pack__half--bot">
+            <div class="pack__art"></div>
+          </div>
+        </div>
+        <div class="pack__topCluster" id="packTop" aria-hidden="true">
+          <div class="pack__half pack__half--top">
+            <div class="pack__art"></div>
+          </div>
+          <div class="pack__strip" id="strip"></div>
+          <div class="pack__tearLine" id="tearLine"></div>
+        </div>
+        <div
+          class="pack__drag"
+          id="foil"
+          role="button"
+          tabindex="0"
+          aria-label="Drag horizontally along the glowing line. The top and bottom of the pack separate as you tear."
+        ></div>
+        <div class="pack__cursorBeam" id="cursorBeam" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div
+      class="cooldown"
+      id="cooldownEl"
+      role="status"
+      aria-live="polite"
+    >
+      <p class="cooldown__text" id="cooldownText">
+        You can crack another pack in
+        <span class="cooldown__time" id="cooldownTimer">00:00:00</span>.
+      </p>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var SPRING = 0.1;
+      var SPRING_FAST = 0.115;
+      var OPEN_EPS = 0.998;
+      var COOLDOWN_MS = 24 * 60 * 60 * 1000; /* 24h; change e.g. to 60*1000 to test 1m */
+      var STORAGE_KEY = "genmedia_wallpaper_pack_cooldown_until";
+
+      var WALLPAPERS = [
+        { name: "A1.png", src: "wallpapers/A1.png" },
+        { name: "A2.png", src: "wallpapers/A2.png" },
+        { name: "A3.png", src: "wallpapers/A3.png" },
+        { name: "A4.png", src: "wallpapers/A4.png" },
+        { name: "B1.png", src: "wallpapers/B1.png" },
+        { name: "B2.png", src: "wallpapers/B2.png" },
+        { name: "B3.png", src: "wallpapers/B3.png" },
+        { name: "C1.png", src: "wallpapers/C1.png" },
+        { name: "C2.png", src: "wallpapers/C2.png" },
+        { name: "C3.png", src: "wallpapers/C3.png" },
+        { name: "C4.png", src: "wallpapers/C4.png" },
+        { name: "D1.png", src: "wallpapers/D1.png" },
+        { name: "D2.png", src: "wallpapers/D2.png" },
+        { name: "D3.png", src: "wallpapers/D3.png" },
+        { name: "E1.png", src: "wallpapers/E1.png" },
+        { name: "E2.png", src: "wallpapers/E2.png" },
+        { name: "E3.png", src: "wallpapers/E3.png" },
+        { name: "E4.png", src: "wallpapers/E4.png" },
+        { name: "F1.png", src: "wallpapers/F1.png" },
+        { name: "F2.png", src: "wallpapers/F2.png" },
+        { name: "F3.png", src: "wallpapers/F3.png" },
+      ];
+
+      var pack = document.getElementById("pack");
+      var cooldownTimer = document.getElementById("cooldownTimer");
+      var cooldownInterval = null;
+      var strip = document.getElementById("strip");
+      var scene = document.getElementById("scene");
+      var handle = document.getElementById("foil");
+      var cursorBeam = document.getElementById("cursorBeam");
+
+      var progress = 0;
+      var dragging = false;
+      var raf = null;
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      function getCooldownEnd() {
+        try {
+          var v = localStorage.getItem(STORAGE_KEY);
+          if (!v) return 0;
+          var n = parseInt(v, 10);
+          return isNaN(n) ? 0 : n;
+        } catch (e) {
+          return 0;
+        }
+      }
+
+      function setCooldownEnd() {
+        var end = Date.now() + COOLDOWN_MS;
+        try {
+          localStorage.setItem(STORAGE_KEY, String(end));
+        } catch (e) { /* */ }
+        return end;
+      }
+
+      function isActiveCooldown() {
+        return getCooldownEnd() > Date.now();
+      }
+
+      function formatHMS(ms) {
+        var t = Math.max(0, Math.floor(ms / 1000));
+        var h = Math.floor(t / 3600);
+        var m = Math.floor((t % 3600) / 60);
+        var s = t % 60;
+        function p(n) {
+          return (n < 10 ? "0" : "") + n;
+        }
+        return p(h) + ":" + p(m) + ":" + p(s);
+      }
+
+      function clearCooldownTick() {
+        if (cooldownInterval) {
+          clearInterval(cooldownInterval);
+          cooldownInterval = null;
+        }
+      }
+
+      function showCooldownView(until) {
+        if (until == null || isNaN(until)) until = getCooldownEnd();
+        clearCooldownTick();
+        if (until <= Date.now()) {
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+          } catch (e) { /* */ }
+          return;
+        }
+        document.body.classList.add("body--cooldown");
+
+        function tick() {
+          var left = until - Date.now();
+          if (left <= 0) {
+            clearCooldownTick();
+            try {
+              localStorage.removeItem(STORAGE_KEY);
+            } catch (e) { /* */ }
+            location.reload();
+            return;
+          }
+          if (cooldownTimer) {
+            cooldownTimer.textContent = formatHMS(left);
+          }
+        }
+        tick();
+        cooldownInterval = setInterval(tick, 1000);
+      }
+
+      function positionCursorBeam(e) {
+        if (!cursorBeam) return;
+        var r = pack.getBoundingClientRect();
+        cursorBeam.style.left = e.clientX - r.left + "px";
+        cursorBeam.style.top = e.clientY - r.top + "px";
+      }
+
+      function xToProgress(clientX) {
+        var r = pack.getBoundingClientRect();
+        var t = (clientX - r.left) / r.width;
+        if (t < 0) return 0;
+        if (t > 1) return 1.08;
+        return t;
+      }
+
+      function clipToProgress(clipped) {
+        if (clipped < 0) clipped = 0;
+        if (clipped > 1.1) clipped = 1.1;
+        return "inset(0 0 0 " + clipped * 100 + "%)";
+      }
+
+      function setProgress(p, dragClass) {
+        p = p < 0 ? 0 : p > 1.12 ? 1.12 : p;
+        progress = p <= 1 ? p : 1;
+        var clipP;
+        if (p <= 1) {
+          clipP = p;
+        } else {
+          clipP = dragClass ? 1 + (p - 1) * 0.2 : 1;
+        }
+        var c = clipToProgress(clipP);
+        strip.style.clipPath = c;
+        strip.style.webkitClipPath = c;
+        var edgeP = Math.min(1, clipP > 1 ? 1 : clipP);
+        var splitF = reduced ? 0 : edgeP;
+        pack.style.setProperty("--split", String(splitF));
+        if (dragClass) {
+          strip.classList.add("pack__strip--drag");
+        } else {
+          strip.classList.remove("pack__strip--drag");
+        }
+      }
+
+      function cancelRaf() {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = null;
+        }
+        pack.classList.remove("pack--spring-locked");
+      }
+
+      function springTo(target, onEnd) {
+        cancelRaf();
+        pack.classList.add("pack--spring-locked");
+        var fast = target === 0 ? SPRING : SPRING_FAST;
+        function done() {
+          pack.classList.remove("pack--spring-locked");
+        }
+        function step() {
+          var d = target - progress;
+          if (Math.abs(d) < 0.0025) {
+            setProgress(target, false);
+            done();
+            if (onEnd) onEnd();
+            raf = null;
+            return;
+          }
+          setProgress(progress + d * fast, true);
+          raf = requestAnimationFrame(step);
+        }
+        raf = requestAnimationFrame(step);
+      }
+
+      function haptic() {
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(8);
+          } catch (e) { /* */ }
+        }
+      }
+
+      function setPackState() {
+        var noList = !WALLPAPERS.length;
+        if (noList) {
+          setProgress(0, false);
+          pack.classList.add("pack--nopeers", "pack--locked");
+        } else {
+          pack.classList.remove("pack--nopeers", "pack--locked");
+        }
+        handle.setAttribute("tabindex", noList ? "-1" : "0");
+        handle.setAttribute("aria-disabled", noList ? "true" : "false");
+      }
+
+      function finishDistribute() {
+        haptic();
+        cancelRaf();
+        if (scene) {
+          scene.removeAttribute("data-dragging");
+        }
+        pack.classList.remove("pack--dragging", "pack--spring-locked");
+        setProgress(0, false);
+        showCooldownView(setCooldownEnd());
+      }
+
+      function runAnchorDownload(href, name) {
+        var a = document.createElement("a");
+        a.href = href;
+        a.download = name || "wallpaper";
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+
+      function distribute() {
+        var w = (function () {
+          if (!WALLPAPERS.length) return null;
+          return WALLPAPERS[Math.floor(Math.random() * WALLPAPERS.length)];
+        })();
+        if (!w) return;
+        var href = w.src;
+        var name = w.name || "wallpaper";
+
+        /**
+         * fetch → blob is reliable on http://localhost. Opening the HTML as file://
+         * often blocks fetch and may ignore the download attribute; use a local server:
+         *   python3 -m http.server
+         * then open http://localhost:8000/wallpaper-give.html
+         */
+        if (window.location.protocol === "file:") {
+          runAnchorDownload(href, name);
+          finishDistribute();
+          return;
+        }
+        if (typeof fetch === "function") {
+          fetch(href)
+            .then(function (r) {
+              if (!r.ok) {
+                throw new Error("not ok");
+              }
+              return r.blob();
+            })
+            .then(function (blob) {
+              var u = URL.createObjectURL(blob);
+              runAnchorDownload(u, name);
+              setTimeout(function () {
+                try {
+                  URL.revokeObjectURL(u);
+                } catch (e) { /* */ }
+              }, 1500);
+            })
+            .then(finishDistribute)
+            .catch(function () {
+              runAnchorDownload(href, name);
+              finishDistribute();
+            });
+        } else {
+          runAnchorDownload(href, name);
+          finishDistribute();
+        }
+      }
+
+      function doFullOpen() {
+        if (!WALLPAPERS.length) return;
+        cancelRaf();
+        dragging = false;
+        pack.classList.remove("pack--dragging");
+        if (reduced) {
+          setProgress(1, false);
+          distribute();
+          return;
+        }
+        springTo(1, function () {
+          distribute();
+        });
+      }
+
+      function onPointerDown(e) {
+        if (!WALLPAPERS.length) return;
+        e.preventDefault();
+        cancelRaf();
+        dragging = true;
+        pack.classList.add("pack--dragging");
+        handle.setPointerCapture(e.pointerId);
+        setProgress(xToProgress(e.clientX), true);
+        positionCursorBeam(e);
+        scene.setAttribute("data-dragging", "1");
+      }
+
+      function onPointerMove(e) {
+        if (!dragging) return;
+        setProgress(xToProgress(e.clientX), true);
+        positionCursorBeam(e);
+      }
+
+      function onPointerUp(e) {
+        if (!dragging) return;
+        dragging = false;
+        pack.classList.remove("pack--dragging");
+        scene.removeAttribute("data-dragging");
+        try {
+          if (e.pointerId != null) {
+            handle.releasePointerCapture(e.pointerId);
+          }
+        } catch (x) { /* */ }
+        var r = pack.getBoundingClientRect();
+        var t = (e.clientX - r.left) / r.width;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        setProgress(t, false);
+        if (t >= OPEN_EPS) {
+          doFullOpen();
+        }
+      }
+
+      function onPointerCancel(e) {
+        onPointerUp(e);
+      }
+
+      function onKey(e) {
+        if (e.key !== " " && e.key !== "Enter") return;
+        if (handle.getAttribute("tabindex") === "-1") return;
+        if (handle.getAttribute("aria-disabled") === "true") return;
+        e.preventDefault();
+        doFullOpen();
+      }
+
+      function initPage() {
+        var end = getCooldownEnd();
+        if (end > 0 && end <= Date.now()) {
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+          } catch (e) { /* */ }
+        }
+        if (isActiveCooldown()) {
+          showCooldownView(getCooldownEnd());
+        } else if (WALLPAPERS.length) {
+          setProgress(0, false);
+        }
+        setPackState();
+      }
+
+      handle.addEventListener("pointerdown", onPointerDown, { passive: false });
+      handle.addEventListener("pointermove", onPointerMove, { passive: true });
+      handle.addEventListener("pointerup", onPointerUp, { passive: true });
+      handle.addEventListener("pointercancel", onPointerCancel, { passive: true });
+      handle.addEventListener("keydown", onKey, true);
+
+      window.addEventListener("resize", function () {
+        if (!dragging) {
+          setProgress(Math.min(1, progress), false);
+        }
+      });
+
+      initPage();
+    })();
+  </script>
+</body>
+</html>

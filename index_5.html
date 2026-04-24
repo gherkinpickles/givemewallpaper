@@ -1,0 +1,1464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>genmedia.sh install</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; min-height: 100%; height: 100%; overflow: hidden; cursor: pointer; user-select: none; -webkit-user-select: none; }
+/* fixed: out of document flow — does not push Webflow/section content below. Inside a transformed parent, fixed is tied to that ancestor (Webflow: avoid transform on the embed’s parent, or use a full-viewport block). */
+/* 100vw / 100dvh: fill the layout viewport so fixed content does not sit in a narrow embed column with a one-sided gutter. */
+#gm-genmedia-root { position: fixed; left: 0; top: 0; right: 0; bottom: 0; width: 100vw; width: 100dvw; min-width: 100%; max-width: none; margin: 0; padding: 0; overflow: hidden; z-index: 0; }
+#gm-genmedia-root canvas { display: block; position: absolute; left: 0; top: 0; right: 0; bottom: 0; width: 100%; height: 100%; min-width: 100%; min-height: 100%; margin: 0; }
+/* Webflow: embed wrappers (.w-embed) often get min-height/line-height; zero the direct host so fixed #gm doesn’t shove the block below. Not body/html (see standalone page). */
+:has(> #gm-genmedia-root):not(html):not(body) {
+  min-height: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important;
+  border: 0; line-height: 0 !important; overflow: visible !important; box-sizing: border-box;
+}
+/* Webflow "haltext": Haltimezone 400, 11px, line height 100%. Add @font-face when testing outside Webflow. */
+.haltext {
+  font-family: "HAL Timezone", "Haltimezone", ui-sans-serif, system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 100%;
+  letter-spacing: 0;
+}
+#toast {
+  position: fixed;
+  background: var(--toast-bg, #000);
+  color: var(--toast-fg, #fff);
+  padding: 5px 11px;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(12px, -50%) scale(0.9);
+  white-space: nowrap;
+  z-index: 20;
+}
+#toast.show { opacity: 1; transform: translate(12px, -50%) scale(1); }
+/* No transition: instant like a terminal, not a crossfade. */
+</style>
+</head>
+<body>
+<!-- Webflow: this block should be the only direct child in the “Embed” (or put #gm-genmedia-root as the direct first child) so the host can collapse; otherwise a wrapper’s min-height may still push the row below. -->
+<div id="gm-genmedia-root">
+<canvas id="c"></canvas>
+<span id="gm-haltext-probe" class="haltext" aria-hidden="true" style="position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre">x</span>
+<div id="toast" class="haltext">copied to clipboard</div>
+</div>
+
+<script type="module">
+const CMD = "curl https://genmedia.sh/install -fsS | bash";
+const canvas   = document.getElementById("c");
+const ctx      = canvas.getContext("2d");
+const toast    = document.getElementById("toast");
+const root = document.getElementById("gm-genmedia-root");
+/** Back-buffer size (CSS px); must be declared before any call to `applyColorScheme` (TDZ if below). */
+let canvasW = 0;
+let canvasH = 0;
+let lastSoftResizeTime = 0;
+let resizePrevInnerW  = typeof window !== "undefined" ? (window.innerWidth  | 0) : 0;
+let resizePrevScreenX = typeof window !== "undefined" ? (window.screenX | 0) : 0;
+let pendingLeftDelta  = 0;
+let pendingRightDelta = 0;
+
+// ── Pretext: canvas-grounded string widths (grapheme-aware) — see github.com/chenglou/pretext ─
+let prepareWithSegments;
+let measureNaturalWidth;
+let clearPretextCache = function () {};
+let pretextUsable = false;
+try {
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const m = await import("https://cdn.jsdelivr.net/npm/@chenglou/pretext@0.0.6/dist/layout.js");
+    prepareWithSegments = m.prepareWithSegments;
+    measureNaturalWidth = m.measureNaturalWidth;
+    clearPretextCache = m.clearCache;
+    pretextUsable = true;
+  }
+} catch (e) {
+  pretextUsable = false;
+}
+const strWidthCache = new Map();
+function pretextOptions() {
+  let letterSpacing = 0;
+  if (typeof haltextLetterSpacing === "string") {
+    const p = parseFloat(haltextLetterSpacing);
+    if (Number.isFinite(p)) letterSpacing = p;
+  }
+  return { whiteSpace: "pre-wrap", letterSpacing, wordBreak: "normal" };
+}
+function measurePretextWidth(s) {
+  if (!s) return 0;
+  const key = (FONT || "") + "\0" + s;
+  if (strWidthCache.has(key)) return strWidthCache.get(key);
+  let w;
+  if (pretextUsable && prepareWithSegments && measureNaturalWidth) {
+    try {
+      w = measureNaturalWidth(prepareWithSegments(s, FONT, pretextOptions()));
+    } catch (e) {
+      w = ctx.measureText(s).width;
+    }
+  } else {
+    w = ctx.measureText(s).width;
+  }
+  strWidthCache.set(key, w);
+  return w;
+}
+function invalidatePretextCaches() {
+  strWidthCache.clear();
+  if (pretextUsable) clearPretextCache();
+}
+
+function collapseWebflowHost() {
+  const p = root && root.parentElement;
+  if (!p || p === document.body || p === document.documentElement) return;
+  p.style.setProperty("min-height", "0", "important");
+  p.style.setProperty("height", "0", "important");
+  p.style.setProperty("margin", "0", "important");
+  p.style.setProperty("padding", "0", "important");
+  p.style.setProperty("overflow", "visible", "important");
+  p.style.setProperty("line-height", "0", "important");
+}
+collapseWebflowHost();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", collapseWebflowHost);
+}
+
+// ── Palette & contrast ────────────────────────────────────────────────────────
+const palette = [
+  "#5718C0","#115EF3","#99EDFF","#004012","#403700","#EC0648",
+  "#AB77FF","#96AFAC","#ADFF00","#FFFF00","#F57EC3","#C5E9FF",
+  "#E5ECE7","#F1FFD2","#D9D7CC","#FFC4D8","#000000","#FFFFFF",
+];
+function lum(hex) {
+  return [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255)
+    .map(v=>v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4)
+    .reduce((s,v,i)=>s+v*[0.2126,0.7152,0.0722][i],0);
+}
+function cr(a,b){ const l1=lum(a),l2=lum(b); return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05); }
+const MIN_CLI_CR = 4.5;
+const CLI_INK = "#000000";
+const CLI_PAPER = "#ffffff";
+let CLI_TEXT_GREYS = [];
+let CLI_SWATCH_BGS = [];
+/** Darker “paper” tints for line grid cells (same contrast rules, lower luminance). */
+let CLI_DARK_LINE_BGS = [];
+/** Opaque line base + “pop” swatch colors (hex only), all checked vs black/ink for the CLI strip. */
+function buildCliColorTables() {
+  CLI_TEXT_GREYS = Array.from(
+    new Set(
+      palette.filter(
+        (h) => h !== "#000000" && h !== "#FFFFFF" && cr(h, CLI_INK) >= MIN_CLI_CR
+      )
+    )
+  );
+  for (const g of ["#D9D7CC", "#E5ECE7", "#F1FFD2", "#C5E9FF", "#B5B5B4", "#C8C8C5"])
+    if (g !== "#000000" && g !== "#FFFFFF" && cr(g, CLI_INK) >= MIN_CLI_CR && !CLI_TEXT_GREYS.includes(g))
+      CLI_TEXT_GREYS.push(g);
+  if (CLI_TEXT_GREYS.length < 1) CLI_TEXT_GREYS = ["#E5ECE7", "#D9D7CC"];
+  CLI_SWATCH_BGS = palette.filter((h) => {
+    if (h === "#000000" || h === "#FFFFFF") return false;
+    return cr(h, CLI_INK) >= MIN_CLI_CR || cr(h, CLI_PAPER) >= MIN_CLI_CR;
+  });
+  if (CLI_SWATCH_BGS.length < 1) CLI_SWATCH_BGS = ["#EC0648", "#115EF3", "#ADFF00", "#5718C0"];
+  /**
+   * Darker “line paper” tints: lower luminance, still ≥4.5:1 vs black *or* white
+   * (so bestFgOn can place ink or white text safely).
+   */
+  CLI_DARK_LINE_BGS = Array.from(
+    new Set(
+      palette.filter((h) => {
+        if (h === "#000000" || h === "#FFFFFF") return false;
+        const L = lum(h);
+        if (L > 0.4 || L < 0.06) return false;
+        return (cr(h, CLI_INK) >= MIN_CLI_CR) || (cr(h, CLI_PAPER) >= MIN_CLI_CR);
+      })
+    )
+  );
+  if (CLI_DARK_LINE_BGS.length < 1) {
+    CLI_DARK_LINE_BGS = ["#004012", "#403700", "#5718C0"];
+  }
+}
+function bestFgOn(bg) {
+  const onK = cr(bg, CLI_INK) >= MIN_CLI_CR;
+  const onW = cr(bg, CLI_PAPER) >= MIN_CLI_CR;
+  if (onK && onW) return lum(bg) > 0.4 ? CLI_INK : CLI_PAPER;
+  if (onK) return CLI_INK;
+  if (onW) return CLI_PAPER;
+  for (const c of [CLI_INK, CLI_PAPER, ...palette]) {
+    if (c === bg) continue;
+    if (cr(bg, c) >= MIN_CLI_CR) return c;
+  }
+  return CLI_PAPER;
+}
+let lineBase;
+function pickLineBase() {
+  const g = CLI_TEXT_GREYS[Math.floor(Math.random() * CLI_TEXT_GREYS.length)];
+  return { bg: g, fg: cr(g, CLI_INK) >= MIN_CLI_CR ? CLI_INK : bestFgOn(g) };
+}
+function pickPopSwatch(avoid) {
+  const pool = CLI_SWATCH_BGS.filter((b) => b !== avoid);
+  if (!pool.length) return CLI_SWATCH_BGS[0] || "#EC0648";
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+function pickDarkLineBase(avoid) {
+  if (!CLI_DARK_LINE_BGS || !CLI_DARK_LINE_BGS.length) return lineBase ? lineBase.bg : "#D9D7CC";
+  const pool = CLI_DARK_LINE_BGS.filter((b) => b !== avoid);
+  if (!pool.length) return CLI_DARK_LINE_BGS[Math.floor(Math.random() * CLI_DARK_LINE_BGS.length)];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+function pickCombo() {
+  const sh = [...palette].sort(()=>Math.random()-.5);
+  for (const bg of sh) {
+    const texts = palette.filter(c=>c!==bg && cr(bg,c)>=4.5);
+    if (!texts.length) continue;
+    const text = texts[Math.floor(Math.random()*texts.length)];
+    const accents = palette.filter(c=>c!==bg&&c!==text&&cr(bg,c)>=2.5);
+    const accent = accents.length ? accents[Math.floor(Math.random()*accents.length)] : "#99EDFF";
+    const accentText = cr(accent,"#000000")>=4.5 ? "#000000" : "#ffffff";
+    return { bg, text, accent, accentText };
+  }
+  return { bg:"#ffffff", text:"#000000", accent:"#99EDFF", accentText:"#000000" };
+}
+let combo;
+let altCombo;
+let layoutDirty = true;
+function markLayoutPending() {
+  layoutDirty = true;
+}
+function applyColorScheme() {
+  buildCliColorTables();
+  lineBase = pickLineBase();
+  combo = pickCombo();
+  let guard = 0;
+  do {
+    altCombo = pickCombo();
+    guard++;
+  } while (guard < 24 && altCombo.bg === combo.bg && altCombo.text === combo.text);
+  document.body.style.background = combo.bg;
+  document.documentElement.style.setProperty("--toast-bg", combo.text);
+  document.documentElement.style.setProperty("--toast-fg", combo.bg);
+  if (typeof canvasW === "number" && canvasW > 0) {
+    queueMicrotask(function () { markLayoutPending(); });
+  }
+}
+
+function spanColors(sp) {
+  if (sp.type === "ch" && sp.cBg != null) return { bg: sp.cBg, fg: sp.cFg };
+  if (sp.type === "gap") return { bg: null, fg: combo.text };
+  return { bg: null, fg: combo.text };
+}
+applyColorScheme();
+
+// ── Canvas setup (type from .haltext via #gm-haltext-probe) ──────────────────
+let FONT;
+let LINE_H;
+let CHAR_W = 0;
+let haltextLetterSpacing = "0px";
+
+function applyHaltextFontFromProbe() {
+  const el = document.getElementById("gm-haltext-probe");
+  const s = el ? getComputedStyle(el) : null;
+  if (s) {
+    try {
+      if (s.font) ctx.font = s.font;
+      else {
+        const fs = parseFloat(s.fontSize) || 11;
+        const weight = s.fontWeight || "400";
+        const style = s.fontStyle === "normal" ? "" : s.fontStyle + " ";
+        ctx.font = (style + weight + " " + fs + "px " + s.fontFamily).replace(/^\s+|\s+$/g, "");
+      }
+    } catch (e) {
+      const fs = 11;
+      ctx.font = fs + "px " + (s ? s.fontFamily : "monospace");
+    }
+    const fs = parseFloat(s.fontSize) || 11;
+    if (s.lineHeight && s.lineHeight !== "normal") {
+      const n = parseFloat(s.lineHeight);
+      LINE_H = Number.isFinite(n) && n > 0 ? n : Math.max(fs, Math.round(fs * 1.2));
+    } else {
+      LINE_H = Math.max(fs, Math.round(fs * 1.2));
+    }
+    haltextLetterSpacing = s.letterSpacing || "0px";
+  } else {
+    const fs = 11;
+    ctx.font =
+      fs + "px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", monospace";
+    LINE_H = fs;
+    haltextLetterSpacing = "0px";
+  }
+  FONT = ctx.font;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = haltextLetterSpacing;
+  invalidatePretextCaches();
+  CHAR_W = measurePretextWidth("x");
+}
+
+function setCanvasTextStyle() {
+  ctx.font = FONT;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = haltextLetterSpacing;
+}
+
+function readViewport() {
+  const d = document.documentElement;
+  const b = d.getBoundingClientRect();
+  const vp = window.visualViewport;
+  const w = Math.max(
+    b.width > 0 ? Math.round(b.width) : 0,
+    d.clientWidth | 0,
+    window.innerWidth | 0,
+    vp ? Math.round(vp.width) : 0
+  );
+  const h = Math.max(
+    b.height > 0 ? Math.round(b.height) : 0,
+    d.clientHeight | 0,
+    window.innerHeight | 0,
+    vp ? Math.round(vp.height) : 0
+  );
+  return { w: w || 0, h: h || 0 };
+}
+function readRootSize() {
+  const floorSize = (el) => {
+    if (!el) return { w: 0, h: 0 };
+    const br = el.getBoundingClientRect();
+    return {
+      w: Math.max(Math.ceil(br.width), el.clientWidth | 0, 0),
+      h: Math.max(Math.ceil(br.height), el.clientHeight | 0, 0),
+    };
+  };
+  const vp = readViewport();
+  let w = 0;
+  let h = 0;
+  if (root) {
+    const r0 = floorSize(root);
+    w = r0.w;
+    h = r0.h;
+  }
+  const c0 = floorSize(canvas);
+  w = Math.max(w, c0.w, vp.w);
+  h = Math.max(h, c0.h, vp.h);
+  if (w < 4 || h < 4) {
+    if (root) {
+      let el = root.parentElement;
+      for (let i = 0; i < 8 && el && (w < 4 || h < 4); i++, el = el.parentElement) {
+        const p = floorSize(el);
+        if (p.w >= 4 && p.h >= 4) {
+          w = Math.max(w, p.w);
+          h = Math.max(h, p.h);
+        }
+      }
+    }
+  }
+  if (w < 4 || h < 4) {
+    w = Math.max(w, window.innerWidth | 0, vp.w);
+    h = Math.max(h, window.innerHeight | 0, vp.h);
+  }
+  return { w: Math.max(2, w), h: Math.max(2, h) };
+}
+
+/** Shrink the CSS pixel size so the backing store never exceeds what the host actually displays (avoids
+ * right-edge “crop” when `innerWidth` / 100vw is larger than the layout with a scrollbar, etc.). */
+function clampCanvasToVisibleLayout() {
+  const d = document.documentElement;
+  if (d) {
+    const cw = d.clientWidth;
+    const ch = d.clientHeight;
+    if (cw > 0) canvasW = Math.min(canvasW, cw);
+    if (ch > 0) canvasH = Math.min(canvasH, ch);
+  }
+  const vv = window.visualViewport;
+  if (vv) {
+    if (vv.width > 0) canvasW = Math.min(canvasW, Math.round(vv.width));
+    if (vv.height > 0) canvasH = Math.min(canvasH, Math.round(vv.height));
+  }
+  if (root) {
+    const r = root.getBoundingClientRect();
+    if (r.width > 0) canvasW = Math.min(canvasW, Math.max(2, Math.round(r.width)));
+    if (r.height > 0) canvasH = Math.min(canvasH, Math.max(2, Math.round(r.height)));
+  }
+  canvasW = Math.max(2, canvasW);
+  canvasH = Math.max(2, canvasH);
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const vp = readViewport();
+  const box = readRootSize();
+  canvasW = Math.max(box.w, vp.w);
+  canvasH = Math.max(box.h, vp.h);
+  const br = canvas.getBoundingClientRect();
+  const w2 = Math.ceil(br.width);
+  const h2 = Math.ceil(br.height);
+  if (w2 >= 4 && h2 >= 4) {
+    // getBoundingClientRect() is often a few CSS px short of the layout; `vp` can be wider than
+    // `clientWidth` when a scrollbar is present. Final size is always clamped below to the visible area.
+    const nw = Math.max(w2, vp.w, canvasW);
+    const nh = Math.max(h2, vp.h, canvasH);
+    if (nw !== canvasW || nh !== canvasH) {
+      canvasW = nw;
+      canvasH = nh;
+    }
+  }
+  clampCanvasToVisibleLayout();
+  canvas["width"] = Math.max(1, Math.round(canvasW * dpr));
+  canvas["height"] = Math.max(1, Math.round(canvasH * dpr));
+  canvas.style.width = canvasW + "px";
+  canvas.style.height = canvasH + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  applyHaltextFontFromProbe();
+}
+resize();
+
+function perimeterRects() {
+  const t = Math.max(6, Math.min(canvasW, canvasH) * 0.016);
+  return [
+    { x: 0, y: 0, w: t, h: canvasH, side: "left" },
+    { x: canvasW - t, y: 0, w: t, h: canvasH, side: "right" },
+  ];
+}
+
+function activePerimeterEdges(px, w, cy, rects) {
+  const edges = [];
+  const y0 = cy - LINE_H / 2;
+  const y1 = cy + LINE_H / 2;
+  for (const R of rects) {
+    if (R.side !== "left" && R.side !== "right") continue;
+    if (y1 <= R.y || y0 >= R.y + R.h) continue;
+    if (px + w <= R.x || px >= R.x + R.w) continue;
+    const innerX = R.side === "left" ? R.x + R.w : R.x;
+    if (edges.indexOf(innerX) < 0) edges.push(innerX);
+  }
+  return edges;
+}
+
+/** Throttle seam sheds so the strip doesn’t fire every frame. */
+const EDGE_SPAWN_P = 0.0075;
+const edgeSeamSpawnAt = new Map();
+const EDGE_SPAWN_COOL_MS = 180;
+
+const shards = [];
+const SHARD_CAP = 1800;
+
+/**
+ * Tumble / heap when the "room" shrinks: leans the stack (field pile only) instead of a flat re-glue
+ * to a new bottom line. Strength uses area ratio so width-only and height-only shrinks both matter.
+ */
+function applyPileTumbleAfterRigid(ow, oh) {
+  if (ow < 1 || oh < 1) return 0;
+  const sW = canvasW / ow;
+  const sH = canvasH / oh;
+  // Area + axis terms so a narrow 1D shrink (or tiny area change) is still visible.
+  let strength = 1 - sW * sH;
+  if (sW < 1 || sH < 1) {
+    const minDim = Math.min(sW, sH);
+    const axisBoost = (1 - sW) * 0.4 + (1 - sH) * 0.4;
+    strength = Math.max(strength, 0.85 * (1 - minDim), 0, axisBoost);
+  }
+  strength = Math.max(0, Math.min(1, strength));
+  if (strength <= 0) return 0;
+  const piled = shards.filter(
+    (s) => s.phase === "piled" && s.source !== "seam"
+  );
+  for (const s of piled) s.landB = pileBucketX(s.x);
+  const wScale = Math.max(0.4, Math.min(2.2, (LINE_H + 1) * 0.1));
+  for (let b = 0; b < pileByBucket.length; b++) {
+    const inCol = piled
+      .filter((s) => s.landB === b)
+      .sort((a, b) => b.y - a.y);
+    const baseY = pileBaseY();
+    for (let k = 0; k < inCol.length; k++) {
+      const s = inCol[k];
+      const t = (k + 1) * 0.32;
+      if (k === 0) {
+        // Bottom block: visible nudge; previous ~1.2* strength px was too weak to read.
+        const t0 = {
+          w: s.w,
+          x: s.x + (Math.random() - 0.5) * (4 + 10 * strength) * wScale,
+        };
+        clampShardCenterX(t0);
+        s.x = snapShardGrid(t0.x);
+        s.y = snapShardGrid(
+          baseY - k * (LINE_H + 1) + (Math.random() - 0.5) * 1.6 * strength * wScale
+        );
+      } else {
+        const lean = (1 + t) * strength;
+        const dx = (Math.random() - 0.5) * 26 * wScale * lean;
+        const dyy = (Math.random() * 0.5 + 0.15) * 7 * wScale * lean * k;
+        const t1 = { w: s.w, x: s.x + dx };
+        clampShardCenterX(t1);
+        s.x = snapShardGrid(t1.x);
+        s.y = snapShardGrid(baseY - k * (LINE_H + 1) - dyy);
+      }
+      if (s.colX != null) s.colX = s.x;
+    }
+  }
+  return strength;
+}
+
+function recomputePileByBucketField() {
+  resetPileBuffer();
+  ensurePileBuffer();
+  for (let b = 0; b < pileByBucket.length; b++) {
+    let n = 0;
+    for (const s of shards) {
+      if (s.phase !== "piled" || s.source === "seam") continue;
+      if (pileBucketX(s.x) === b) n++;
+    }
+    pileByBucket[b] = n;
+  }
+  for (const s of shards) {
+    if (s.phase === "piled" && s.source !== "seam") s.landB = pileBucketX(s.x);
+  }
+}
+
+function countFieldPiledInBucket(b) {
+  let n = 0;
+  for (const s of shards) {
+    if (s.phase !== "piled" || s.source === "seam") continue;
+    if (pileBucketX(s.x) === b) n++;
+  }
+  return n;
+}
+
+/** Smallest y in bucket = top of stack in canvas space. */
+function minYFieldPiledInBucket(b) {
+  let m = null;
+  for (const s of shards) {
+    if (s.phase !== "piled" || s.source === "seam") continue;
+    if (pileBucketX(s.x) !== b) continue;
+    if (m == null || s.y < m) m = s.y;
+  }
+  return m;
+}
+
+const KNOCK_MAX_PER_RESIZE = 8;
+function maybeKnockPileTopsToFall(tumbleStrength) {
+  if (tumbleStrength < 0.12) return 0;
+  const candidates = [];
+  for (const s of shards) {
+    if (s.phase !== "piled" || s.source === "seam") continue;
+    candidates.push(s);
+  }
+  candidates.sort((a, b) => a.y - b.y);
+  let n = 0;
+  for (let i = 0; i < Math.min(24, candidates.length) && n < KNOCK_MAX_PER_RESIZE; i++) {
+    if (Math.random() > 0.3) continue;
+    const s = candidates[i];
+    s.phase = "v";
+    s.colX = s.x;
+    s.wrapAcc = 0;
+    s.wrapDt = 0.036 + Math.random() * 0.03;
+    s.y = snapShardGrid(s.y + LINE_H * 0.35);
+    if (s.colX != null) s.colX = s.x;
+    ensurePileBuffer();
+    s.landB = pileBucketX(s.x);
+    s.tY = nextLandYFor(s.landB);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Directional wall-push tumble: converts piled shards near a contracting wall into
+ * "h" phase so they fly away from the wall, arc, and re-land via existing physics.
+ */
+function applyWallPushTumble(ow, oh, rightDelta, leftDelta, velocityScale) {
+  const vs = velocityScale != null ? velocityScale : 1;
+  const maxDelta = Math.max(rightDelta, leftDelta);
+  if (maxDelta < 1) return;
+  const influenceZone = maxDelta * 8;
+  const baseY = pileBaseY();
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+    if (s.phase !== "piled" || s.source === "seam") continue;
+    let t = 0;
+    let dir = 0;
+    if (rightDelta > 0) {
+      const distFromRight = canvasW - s.x;
+      if (distFromRight < influenceZone) {
+        const tr = 1 - distFromRight / influenceZone;
+        if (tr > t) { t = tr; dir = -1; }
+      }
+    }
+    if (leftDelta > 0) {
+      const distFromLeft = s.x;
+      if (distFromLeft < influenceZone) {
+        const tl = 1 - distFromLeft / influenceZone;
+        if (tl > t) { t = tl; dir = 1; }
+      }
+    }
+    if (t < 0.02 || dir === 0) continue;
+    const heightFactor = 1 + Math.max(0, (baseY - s.y) / (LINE_H + 1));
+    s.phase = "h";
+    s.hDir = dir;
+    s.hSpeed = (80 + t * heightFactor * 120) * vs;
+    s.hMax   = (60 + t * heightFactor * 120) * vs;
+    s.vy     = -Math.min(300, t * heightFactor * 50) * Math.max(0.6, vs);  // upward kick
+    s.startY = s.y;
+    s.hTimeout = 1.4;
+    s.hTravel = 0;
+    s.hT = 0;
+    s.colX = snapShardGrid(s.x);
+    s.fastFall = true;
+    delete s.landB;
+    delete s.tY;
+  }
+}
+
+function rebuildPileFromShards(opts) {
+  const o = opts && typeof opts === "object" ? opts : null;
+  const roomShrunk = o && o.roomShrunk;
+  const ow = o && o.ow;
+  const oh = o && o.oh;
+  const piled = shards.filter((s) => s.phase === "piled");
+  if (!piled.length) {
+    resetPileBuffer();
+    return;
+  }
+  resetPileBuffer();
+  ensurePileBuffer();
+  for (const s of piled) {
+    s.landB = pileBucketX(s.x);
+  }
+  for (let b = 0; b < pileByBucket.length; b++) {
+    const inCol = piled
+      .filter((s) => s.landB === b)
+      .sort((a, b) => b.y - a.y);
+    pileByBucket[b] = inCol.length;
+    for (let k = 0; k < inCol.length; k++) {
+      const s = inCol[k];
+      s.landB = b;
+      s.x = pileColumnCenterX(b, s.w);
+      if (s.colX != null) s.colX = s.x;
+      s.y = pileBaseY() - k * (LINE_H + 1);
+    }
+  }
+  if (roomShrunk && typeof ow === "number" && typeof oh === "number" && ow > 0 && oh > 0) {
+    const rightDelta = o && o.rightDelta != null ? o.rightDelta : 0;
+    const leftDelta  = o && o.leftDelta  != null ? o.leftDelta  : 0;
+    const velocityScale = o && o.velocityScale != null ? o.velocityScale : 1;
+    const widthShrunk = rightDelta > 2 || leftDelta > 2;
+    if (widthShrunk) {
+      applyWallPushTumble(ow, oh, rightDelta, leftDelta, velocityScale);
+    } else {
+      const strength = applyPileTumbleAfterRigid(ow, oh);
+      maybeKnockPileTopsToFall(strength);
+    }
+    recomputePileByBucketField();
+  }
+}
+
+/** Only use when a full re-randomize of all marquees is required (e.g. debug / future UI). */
+function fullFieldRegenerate() {
+  for (let i = shards.length - 1; i >= 0; i--) {
+    if (shards[i].phase !== "piled") shards.splice(i, 1);
+  }
+  resetPileBuffer();
+  resize();
+  buildRows();
+  for (const r of rows) r.copies = rowCopies(r.segW);
+  ensurePileBuffer();
+  rebuildPileFromShards();
+}
+
+function normalizeRowScrollX(r) {
+  let x = r.x;
+  const s = r.segW;
+  if (s <= 0) {
+    r.x = 0;
+    return;
+  }
+  while (x > 0) x -= s;
+  while (x <= -s) x += s;
+  r.x = x;
+}
+
+function adaptRowsToViewport(_ow, oh) {
+  const H = canvasH;
+  if (oh > 0) {
+    const scale = H / oh;
+    for (const r of rows) {
+      r.y = r.y * scale;
+    }
+  }
+  rows = rows.filter((r) => r.y + LINE_H * 0.5 < H + 4);
+  for (const r of rows) {
+    r.copies = rowCopies(r.segW);
+    r.y = Math.max(0, r.y);
+    normalizeRowScrollX(r);
+  }
+  rows.sort((a, b) => a.y - b.y);
+  let y;
+  if (rows.length) {
+    y = rows[rows.length - 1].y;
+    y += LINE_H + 4;
+  } else {
+    y = 0;
+  }
+  let ri = rows.length;
+  while (y < H + LINE_H) {
+    const rtl = ri % 2 === 1;
+    const { spans, segW } = makeSegment();
+    const copies = rowCopies(segW);
+    const speed = SPEEDS[Math.floor(Math.random() * SPEEDS.length)] + Math.random() * 20;
+    const startX = -(Math.random() * segW);
+    rows.push({ spans, segW, copies, rtl, speed, x: startX, y });
+    y += LINE_H + 4;
+    ri++;
+  }
+  rows.sort((a, b) => a.y - b.y);
+  for (const r of rows) {
+    r.copies = rowCopies(r.segW);
+    normalizeRowScrollX(r);
+  }
+}
+
+/**
+ * Map a coordinate as if the viewport is a “room” whose center is fixed: shrink = tumble inward, grow
+ * = spread / fall toward the previous side walls. (Origin-based `x*sx` only slides from the left wall.)
+ */
+function roomMapX(t, oSize, nSize) {
+  if (!Number.isFinite(t) || !Number.isFinite(oSize) || oSize < 1) return t;
+  return (t - oSize * 0.5) * (nSize / oSize) + nSize * 0.5;
+}
+function roomMapY(t, oSize, nSize) {
+  if (!Number.isFinite(t) || !Number.isFinite(oSize) || oSize < 1) return t;
+  return (t - oSize * 0.5) * (nSize / oSize) + nSize * 0.5;
+}
+
+function remapShardsOnViewportChange(ow, oh) {
+  const w = canvasW;
+  const h = canvasH;
+  const sx = w / ow;
+  const sy = h / oh;
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || ow < 1 || oh < 1) return;
+  for (const s of shards) {
+    const tmp0 = { w: s.w, x: roomMapX(s.x, ow, w) };
+    clampShardCenterX(tmp0);
+    s.x = snapShardGrid(tmp0.x);
+    if (s.colX != null) {
+      const tc = { w: s.w, x: roomMapX(s.colX, ow, w) };
+      clampShardCenterX(tc);
+      s.colX = snapShardGrid(tc.x);
+    }
+    if (s.phase === "h") {
+      s.y = snapShardGrid(roomMapY(s.y, oh, h));
+      if (s.hMax != null) s.hMax *= Math.max(0.2, (sx + sy) * 0.5);
+      if (s.hTravel != null) s.hTravel *= Math.max(0.2, (sx + sy) * 0.5);
+      if (s.hFall != null) s.hFall *= sy;
+    } else if (s.phase === "v") {
+      s.y = snapShardGrid(roomMapY(s.y, oh, h));
+      delete s.tY;
+      delete s.landB;
+    }
+  }
+}
+
+/**
+ * Live resize: keep marquees (content + phase), keep pile, remap loose glyphs, no rowRevealT0 reset.
+ */
+function softViewportResize() {
+  const prevW = canvasW;
+  const prevH = canvasH;
+  resize();
+  if (prevW > 0 && prevH > 0 && canvasW === prevW && canvasH === prevH) {
+    return;
+  }
+  if (prevW > 0 && prevH > 0) {
+    remapShardsOnViewportChange(prevW, prevH);
+    adaptRowsToViewport(prevW, prevH);
+  } else {
+    for (const r of rows) r.copies = rowCopies(r.segW);
+  }
+  ensurePileBuffer();
+  const now = performance.now();
+  const msSince = lastSoftResizeTime > 0 ? Math.max(1, now - lastSoftResizeTime) : 160;
+  lastSoftResizeTime = now;
+  const roomShrunk = prevW > 0 && prevH > 0 && (canvasW < prevW || canvasH < prevH);
+  const widthShrinkage = prevW > 0 ? Math.max(0, prevW - canvasW) : 0;
+  // Consume pending deltas captured synchronously in the resize event handler.
+  // If no window resize event fired (e.g. ResizeObserver), treat as right-wall shrink.
+  const hasPending = pendingLeftDelta > 0 || pendingRightDelta > 0;
+  const leftDelta  = hasPending ? pendingLeftDelta  : 0;
+  const rightDelta = hasPending ? pendingRightDelta : widthShrinkage;
+  pendingLeftDelta = 0;
+  pendingRightDelta = 0;
+  // px/s of resize motion → scale fling force; 400 px/s = neutral (scale 1.0)
+  const resizeVelocity = widthShrinkage / msSince * 1000;
+  const velocityScale = Math.min(2.5, Math.max(0.3, resizeVelocity / 400));
+  rebuildPileFromShards(
+    roomShrunk
+      ? { roomShrunk: true, ow: prevW, oh: prevH, rightDelta, leftDelta, velocityScale }
+      : { roomShrunk: false, rightDelta: 0, leftDelta: 0 }
+  );
+}
+window.addEventListener("resize", () => {
+  const newW  = window.innerWidth | 0;
+  const newSX = window.screenX | 0;
+  const shrink = Math.max(0, resizePrevInnerW - newW);
+  if (shrink > 0) {
+    const sxGain = Math.max(0, newSX - resizePrevScreenX);
+    const ld = Math.min(shrink, sxGain);
+    pendingLeftDelta  += ld;
+    pendingRightDelta += shrink - ld;
+  }
+  resizePrevInnerW  = newW;
+  resizePrevScreenX = newSX;
+  markLayoutPending();
+});
+if (root && typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => markLayoutPending()).observe(root);
+}
+markLayoutPending();
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(function () { markLayoutPending(); });
+}
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const vvHandler = function () { markLayoutPending(); };
+  vv.addEventListener("resize", vvHandler);
+  vv.addEventListener("scroll", vvHandler);
+}
+requestAnimationFrame(function () {
+  requestAnimationFrame(function () { markLayoutPending(); });
+});
+window.addEventListener("pageshow", function (e) { if (e.persisted) markLayoutPending(); });
+
+
+// ── Left/right edge strips (shard + clip); marquees use full height top–bottom ─
+
+// ── Row building — identical to original ─────────────────────────────────────
+const SPEEDS = [30,50,75,110,160,220];
+
+const DARK_LINE_PAPER = 0.2;
+
+function makeSegment() {
+  const lineBg = lineBase.bg;
+  const popChance = 0.034;
+  const spans = [];
+  const numClusters = 3 + Math.floor(Math.random() * 3);
+  for (let c = 0; c < numClusters; c++) {
+    const reps = 3 + Math.floor(Math.random() * 4);
+    const clusterChars = [];
+    for (let r = 0; r < reps; r++) {
+      for (const ch of CMD) clusterChars.push(ch === "\u0020" ? "\u00a0" : ch);
+      if (Math.random() < 0.15) clusterChars.push(null);
+    }
+    let i = 0;
+    while (i < clusterChars.length) {
+      if (clusterChars[i] === null) {
+        spans.push({ text: "", type: "gap", width: 50 + Math.random() * 40 });
+        i++;
+        continue;
+      }
+      const ch0 = clusterChars[i];
+      let cBg = lineBg;
+      if (Math.random() < popChance) {
+        cBg = pickPopSwatch(lineBg);
+        let guard = 0;
+        while (cBg === lineBg && guard < 8) {
+          cBg = pickPopSwatch("");
+          guard++;
+        }
+      } else if (Math.random() < DARK_LINE_PAPER && CLI_DARK_LINE_BGS && CLI_DARK_LINE_BGS.length) {
+        cBg = pickDarkLineBase(lineBg);
+        let guardD = 0;
+        while (cBg === lineBg && guardD < 6) {
+          cBg = pickDarkLineBase("");
+          guardD++;
+        }
+      }
+      const cFg = bestFgOn(cBg);
+      spans.push({
+        type: "ch",
+        text: ch0,
+        cBg,
+        cFg,
+        width: measurePretextWidth(ch0) + 2,
+      });
+      i++;
+    }
+    spans.push({ text: "", type: "gap", width: 180 + Math.random() * 160 });
+  }
+  return { spans, segW: spans.reduce((s, sp) => s + sp.width, 0) };
+}
+
+let rows = [];
+/** Stagger: each row appears at full opacity when its slot starts (no fade), ~3.5s total. */
+const ROW_REVEAL_MS = 3500;
+let rowRevealT0 = 0;
+
+function rowCopies(segW) {
+  return Math.ceil(canvasW / segW) + 2;
+}
+
+function buildRows() {
+  rows = [];
+  const H = canvasH;
+  let y = 0, ri = 0;
+  while (y < H + LINE_H) {
+    const rtl = ri % 2 === 1;
+    const { spans, segW } = makeSegment();
+    const copies = rowCopies(segW);
+    const speed = SPEEDS[Math.floor(Math.random() * SPEEDS.length)] + Math.random() * 20;
+    const startX = -(Math.random() * segW);
+    rows.push({ spans, segW, copies, rtl, speed, x: startX, y });
+    y += LINE_H + 6 + Math.floor(Math.random() * 22);
+    ri++;
+  }
+  while (y + LINE_H <= H) {
+    const rtl = ri % 2 === 1;
+    const { spans, segW } = makeSegment();
+    const copies = rowCopies(segW);
+    const speed = SPEEDS[Math.floor(Math.random() * SPEEDS.length)] + Math.random() * 20;
+    const startX = -(Math.random() * segW);
+    rows.push({ spans, segW, copies, rtl, speed, x: startX, y });
+    y += LINE_H + 4;
+    ri++;
+  }
+  rows.sort((a, b) => a.y - b.y);
+  rowRevealT0 = performance.now();
+}
+buildRows();
+
+// ── Loose glyphs: axis phases, cardinal motion, raster snap, hard line-wrap ───
+const SHARD_RASTER = 4;
+const PILE_BUCKET = 6;
+const PILE_PAD = 4;
+const PILE_MAX = 120;
+const debugShards =
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).get("debugShards") === "1";
+let pileByBucket = null;
+
+function ensurePileBuffer() {
+  const n = Math.max(2, Math.ceil(canvasW / PILE_BUCKET) + 2);
+  if (!pileByBucket || pileByBucket.length < n) {
+    const old = pileByBucket;
+    pileByBucket = new Int32Array(n);
+    if (old) {
+      for (let i = 0; i < old.length; i++) pileByBucket[i] = old[i];
+    }
+  }
+}
+function resetPileBuffer() {
+  pileByBucket = null;
+}
+function pileBucketX(sx) {
+  if (!pileByBucket || pileByBucket.length === 0) return 0;
+  return Math.max(0, Math.min(pileByBucket.length - 1, (sx / PILE_BUCKET) | 0));
+}
+function pileBaseY() {
+  const raw = canvasH - PILE_PAD - LINE_H / 2;
+  const minCenterY = LINE_H / 2 + 1;
+  return Math.max(minCenterY, raw);
+}
+
+/** Center Y of the next resting slot in this column, or `null` if the stack is full or above the view. */
+function nextLandYFor(b) {
+  if (!pileByBucket || b < 0 || b >= pileByBucket.length) return null;
+  const c = countFieldPiledInBucket(b);
+  if (c >= PILE_MAX) return null;
+  const topY = minYFieldPiledInBucket(b);
+  const base = pileBaseY();
+  if (topY == null) {
+    if (!Number.isFinite(base)) return null;
+    if (base - LINE_H / 2 < 0) return null;
+    return snapShardGrid(base);
+  }
+  const y = topY - (LINE_H + 1);
+  if (!Number.isFinite(y) || y - LINE_H / 2 < 0) return null;
+  return snapShardGrid(y);
+}
+
+/** Y for the top glyph when that column’s stack has this many pieces. */
+function pileTopYForCount(count) {
+  const base = pileBaseY();
+  const k = Math.max(0, (count | 0) - 1);
+  return base - k * (LINE_H + 1);
+}
+function snapShardGrid(n) {
+  return Math.round(n / SHARD_RASTER) * SHARD_RASTER;
+}
+
+/** Keep the shard’s horizontal center in the view so the cell doesn’t draw past the left/right edge. */
+function clampShardCenterX(s) {
+  const half = s.w * 0.5;
+  const edgePad = 2;
+  const minX = half + edgePad;
+  const maxX = canvasW - half - edgePad;
+  if (minX > maxX) {
+    s.x = canvasW * 0.5;
+    return;
+  }
+  if (s.x < minX) s.x = minX;
+  if (s.x > maxX) s.x = maxX;
+}
+
+/** Center X in a 6px pile column so stacks stay aligned and move inward on viewport shrink. */
+function pileColumnCenterX(landB, w) {
+  const cx = (landB + 0.5) * PILE_BUCKET;
+  const t = { w, x: cx };
+  clampShardCenterX(t);
+  return snapShardGrid(t.x);
+}
+
+/** When over cap, remove falling shards only — never discard settled pile glyphs. */
+function evictNonPiledForCap() {
+  let guard = 0;
+  while (shards.length >= SHARD_CAP && guard < 400) {
+    const i = shards.findIndex((s) => s.phase !== "piled");
+    if (i < 0) break;
+    shards.splice(i, 1);
+    guard++;
+  }
+}
+
+/** One loose glyph: plumb fall at fixed x, then the bottom pile (from pointer / hover). */
+function spawnFallingShard(mid, cy, ch, gW, ink, bg) {
+  evictNonPiledForCap();
+  const colX0 = snapShardGrid(mid);
+  const t = { w: gW, x: colX0 };
+  clampShardCenterX(t);
+  const colXIn = t.x;
+  const yRaw = snapShardGrid(cy);
+  const yMin = LINE_H / 2;
+  const yMax = Math.max(yMin, canvasH - LINE_H / 2 - PILE_PAD);
+  const y0 = yMin < yMax ? Math.min(yMax, Math.max(yMin, yRaw)) : yMin;
+  shards.push({
+    colX: colXIn,
+    x: colXIn,
+    y: y0,
+    phase: "v",
+    source: "field",
+    wrapAcc: 0,
+    wrapDt: 0.036 + Math.random() * 0.03,
+    ch,
+    w: gW,
+    ink,
+    bg,
+  });
+}
+
+/**
+ * Glyphs “peel” off the left/right marquee strips: drift inward, fall slightly, then plumb to the pile.
+ * `fromLeft` — seam is the inner edge of the left strip; shard nudges toward +x.
+ */
+function spawnSeamShed(cy, ch, gW, ink, bg, fromLeft, innerX) {
+  evictNonPiledForCap();
+  const hMax = 22 + Math.random() * 20;
+  const hSpeed = 38 + Math.random() * 42;
+  const hFall = 12 + Math.random() * 28;
+  const y0 = snapShardGrid(cy + (Math.random() - 0.5) * 3);
+  const yMin = LINE_H / 2;
+  const yMax = Math.max(yMin, canvasH - LINE_H / 2);
+  const y = yMin < yMax ? Math.min(yMax, Math.max(yMin, y0)) : yMin;
+  const x0 = fromLeft
+    ? innerX + gW * 0.5 + 1
+    : innerX - gW * 0.5 - 1;
+  const t = { w: gW, x: x0 };
+  clampShardCenterX(t);
+  shards.push({
+    colX: t.x,
+    x: t.x,
+    y,
+    phase: "h",
+    source: "seam",
+    hDir: fromLeft ? 1 : -1,
+    hSpeed,
+    hMax,
+    hTravel: 0,
+    hT: 0,
+    hFall,
+    ch,
+    w: gW,
+    ink,
+    bg,
+  });
+}
+
+function shouldSpawnSeam(ri, copy, innerX, ch) {
+  if (Math.random() > EDGE_SPAWN_P) return false;
+  const k = ri + "|" + copy + "|" + (innerX | 0) + "|" + ch;
+  const now = performance.now();
+  const t0 = edgeSeamSpawnAt.get(k) | 0;
+  if (now - t0 < EDGE_SPAWN_COOL_MS) return false;
+  edgeSeamSpawnAt.set(k, now);
+  if (edgeSeamSpawnAt.size > 600) {
+    for (const [key, t1] of edgeSeamSpawnAt) {
+      if (now - t1 > 4000) edgeSeamSpawnAt.delete(key);
+    }
+  }
+  return true;
+}
+
+function trySpawnSeamSheds(px, sp, cy, edges, ri, copy) {
+  if (sp.type !== "ch" || !sp.text) return;
+  const ch0 = sp.text[0];
+  if (ch0 === "\u00a0" || ch0 === " ") return;
+  const gW = measurePretextWidth(ch0);
+  const cx = px + 1 + gW * 0.5;
+  const { bg, fg: ink } = spanColors(sp);
+  if (bg == null) return;
+  for (const innerX of edges) {
+    if (!shouldSpawnSeam(ri, copy, innerX, ch0)) continue;
+    const isLeft = innerX < canvasW * 0.5;
+    if (isLeft) {
+      if (cx > innerX + 32) continue;
+    } else {
+      if (cx < innerX - 32) continue;
+    }
+    spawnSeamShed(cy, ch0, gW, ink, bg, isLeft, innerX);
+  }
+}
+
+function updateAndDrawShards(dt) {
+  ensurePileBuffer();
+  ctx.save();
+  const prevSmooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = false;
+  setCanvasTextStyle();
+  ctx.textBaseline = "middle";
+  ctx.beginPath();
+  ctx.rect(0, 0, canvasW, canvasH);
+  ctx.clip();
+  shardLoop: for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+    if (s.phase === "h") {
+      const ox = s.x;
+      s.x += s.hDir * s.hSpeed * dt;
+      if (s.vy !== undefined) {
+        s.vy += 650 * dt;
+        s.y += s.vy * dt;
+      } else {
+        s.y += (s.hFall || 0) * dt;
+      }
+      const tmp = { w: s.w, x: s.x };
+      clampShardCenterX(tmp);
+      s.x = tmp.x;
+      s.hTravel += Math.abs(s.x - ox);
+      s.hT = (s.hT || 0) + dt;
+      const gravLanded = s.startY != null && s.vy > 50 && s.y >= s.startY;
+      if (s.hTravel >= s.hMax || s.hT > (s.hTimeout || 0.52) || gravLanded) {
+        s.colX = snapShardGrid(s.x);
+        s.x = s.colX;
+        s.y = snapShardGrid(s.y);
+        s.phase = "v";
+        s.wrapAcc = 0;
+        s.wrapDt = s.fastFall ? (0.012 + Math.random() * 0.006) : (0.036 + Math.random() * 0.03);
+        delete s.fastFall;
+        delete s.hDir;
+        delete s.hSpeed;
+        delete s.hMax;
+        delete s.hTravel;
+        delete s.hT;
+        delete s.hFall;
+        delete s.vy;
+        delete s.startY;
+        delete s.hTimeout;
+        ensurePileBuffer();
+        s.landB = pileBucketX(s.x);
+        s.tY = nextLandYFor(s.landB);
+        if (s.source === "seam" && s.tY == null) {
+          shards.splice(i, 1);
+          continue shardLoop;
+        }
+      }
+    }
+    if (s.phase === "v") {
+      // v: stair-step down. Recompute next slot each substep so glyphs rest on the live pile (gravity stack).
+      s.x = s.colX;
+      s.wrapAcc += dt;
+      if (s.tY === undefined) {
+        ensurePileBuffer();
+        s.landB = pileBucketX(s.x);
+        s.tY = nextLandYFor(s.landB);
+      }
+      if (s.wrapAcc >= s.wrapDt) {
+        const maxSub = 160;
+        for (let sub = 0; sub < maxSub && s.wrapAcc >= s.wrapDt && s.phase === "v"; sub++) {
+          s.wrapAcc -= s.wrapDt;
+          s.landB = pileBucketX(s.x);
+          const b = s.landB;
+          const targetY = nextLandYFor(b);
+          s.tY = targetY;
+          if (targetY == null) {
+            if (s.source === "seam") {
+              shards.splice(i, 1);
+              continue shardLoop;
+            }
+            s.y += LINE_H;
+            s.x = s.colX;
+            s.y = snapShardGrid(s.y);
+            if (s.y - LINE_H / 2 > canvasH + LINE_H * 2) {
+              shards.splice(i, 1);
+              continue shardLoop;
+            }
+            continue;
+          }
+          const nextY = s.y + LINE_H;
+          if (nextY >= targetY) {
+            s.y = targetY;
+            if (s.source === "seam") {
+              shards.splice(i, 1);
+              continue shardLoop;
+            }
+            s.phase = "piled";
+            if (b < pileByBucket.length && (pileByBucket[b] | 0) < PILE_MAX) {
+              pileByBucket[b]++;
+            }
+            break;
+          }
+          s.y = nextY;
+        }
+      }
+    }
+    // Do not clamp `piled` x every frame: on viewport shrink, stale out-of-bounds
+    // centers + clampShardCenterX snap everyone to the same min/max x ("stuck" on a side).
+    if (s.phase === "v") {
+      s.x = s.colX;
+      s.y = snapShardGrid(s.y);
+    }
+    const margin = LINE_H * 3;
+    if (s.phase !== "piled" && s.y > canvasH + margin) {
+      shards.splice(i, 1);
+      continue;
+    }
+    if (s.phase !== "piled" && (s.x < -margin || s.x > canvasW + margin)) {
+      shards.splice(i, 1);
+      continue;
+    }
+  }
+  // Draw bottom to top in y so the upper glyph in each column is always painted last (in front).
+  const toDraw = shards.slice();
+  toDraw.sort(function (a, b) {
+    if (a.y !== b.y) return b.y - a.y;
+    if (a.x !== b.x) return a.x - b.x;
+    return 0;
+  });
+    for (let d = 0; d < toDraw.length; d++) {
+    const s = toDraw[d];
+    ctx.save();
+    const tx = s.x - s.w / 2;
+    if (s.bg) {
+      ctx.fillStyle = s.bg;
+      ctx.fillRect(tx - 2, s.y - LINE_H / 2, s.w + 4, LINE_H);
+      ctx.fillStyle = s.ink;
+      ctx.fillText(s.ch, tx + 2, s.y);
+    } else {
+      ctx.fillStyle = s.ink;
+      ctx.fillText(s.ch, tx + 0.5, s.y);
+    }
+    if (debugShards) {
+      ctx.fillStyle = "rgba(200,0,0,0.85)";
+      ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const lab =
+        s.phase + (s.landB != null ? " b" + s.landB : "");
+      ctx.fillText(lab, Math.max(0, Math.min(tx, canvasW - 80)), s.y - LINE_H * 0.9);
+    }
+    ctx.restore();
+  }
+  ctx.imageSmoothingEnabled = prevSmooth;
+  ctx.restore();
+}
+
+// ── Pointer: “cut” glyphs under the cursor → plumb fall + same bottom pile as seam peelers
+let pointerCanvasX = -1e9;
+let pointerCanvasY = -1e9;
+const CURSOR_CUT_MIN_MS = 40;
+const pointerCutAt = new Map();
+function syncPointerToCanvas(e) {
+  const r = canvas.getBoundingClientRect();
+  const sx = r.width > 0 ? canvasW / r.width : 1;
+  const sy = r.height > 0 ? canvasH / r.height : 1;
+  pointerCanvasX = (e.clientX - r.left) * sx;
+  pointerCanvasY = (e.clientY - r.top) * sy;
+}
+if (canvas) {
+  canvas.addEventListener("pointermove", (e) => { syncPointerToCanvas(e); });
+  canvas.addEventListener("pointerdown", (e) => { syncPointerToCanvas(e); });
+  canvas.addEventListener("pointerleave", () => {
+    pointerCanvasX = -1e9;
+    pointerCanvasY = -1e9;
+  });
+  canvas.addEventListener("pointerenter", (e) => { syncPointerToCanvas(e); });
+}
+function tryPointerCuts(ts) {
+  if (pointerCanvasX < -1e4 || !rows.length) return;
+  const now = ts;
+  const px0 = pointerCanvasX;
+  const py0 = pointerCanvasY;
+  const tReveal = ts - rowRevealT0;
+  const nR = rows.length;
+  const rowSlot = nR > 0 ? ROW_REVEAL_MS / nR : 0;
+  outer: for (let ri = 0; ri < nR; ri++) {
+    if (tReveal < ri * rowSlot) continue;
+    const r = rows[ri];
+    const cy = r.y + LINE_H / 2;
+    const y0 = cy - LINE_H * 0.5;
+    const y1 = cy + LINE_H * 0.5;
+    if (py0 < y0 || py0 > y1) continue;
+    const copies = Math.ceil((canvasW - r.x) / r.segW) + 1;
+    for (let copy = 0; copy < copies; copy++) {
+      let px = r.x + copy * r.segW;
+      for (const sp of r.spans) {
+        if (sp.type === "gap") {
+          px += sp.width;
+          continue;
+        }
+        if (sp.type !== "ch") {
+          px += sp.width;
+          continue;
+        }
+        if (px + sp.width < 0 || px > canvasW) {
+          px += sp.width;
+          continue;
+        }
+        const ch = sp.text[0];
+        if (ch === "\u00a0" || ch === " ") {
+          px += sp.width;
+          continue;
+        }
+        const gW = measurePretextWidth(ch);
+        const cl = px + 1;
+        const cr = cl + gW;
+        if (px0 < cl || px0 > cr) {
+          px += sp.width;
+          continue;
+        }
+        const k = ri + "|" + copy + "|" + (px | 0) + "|" + (cy | 0) + "|" + ch;
+        const t0 = pointerCutAt.get(k) | 0;
+        if (now - t0 < CURSOR_CUT_MIN_MS) {
+          break outer;
+        }
+        pointerCutAt.set(k, now);
+        const { fg: ink, bg } = spanColors(sp);
+        if (bg == null) {
+          break outer;
+        }
+        spawnFallingShard((cl + cr) * 0.5, cy, ch, gW, ink, bg);
+        if (pointerCutAt.size > 500) {
+          for (const [key, t1] of pointerCutAt) {
+            if (now - t1 > 2000) pointerCutAt.delete(key);
+          }
+        }
+        break outer;
+      }
+    }
+  }
+}
+
+// ── Draw row: left/right strips + field; marquees clipped. Seam pass spawns “peel” shards; pointer can too. ─
+function drawRow(row, rects, dt, rowIndex) {
+  setCanvasTextStyle();
+  ctx.textBaseline = "middle";
+  const cy = row.y + LINE_H / 2;
+  const ri = rowIndex | 0;
+
+  const copies = Math.ceil((canvasW - row.x) / row.segW) + 1;
+  for (let copy = 0; copy < copies; copy++) {
+    let px = row.x + copy * row.segW;
+    for (const sp of row.spans) {
+      if (px + sp.width < 0 || px > canvasW) {
+        px += sp.width;
+        continue;
+      }
+      if (sp.type === "gap") {
+        px += sp.width;
+        continue;
+      }
+      const edges = activePerimeterEdges(px, sp.width, cy, rects);
+      if (edges.length) {
+        trySpawnSeamSheds(px, sp, cy, edges, ri, copy);
+      }
+      px += sp.width;
+    }
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, canvasW, canvasH);
+  ctx.clip();
+  for (let copy = 0; copy < copies; copy++) {
+    let px = row.x + copy * row.segW;
+    for (const sp of row.spans) {
+      if (px + sp.width < 0 || px > canvasW) {
+        px += sp.width;
+        continue;
+      }
+      if (sp.type === "gap") {
+        px += sp.width;
+        continue;
+      }
+      if (sp.type === "ch") {
+        ctx.fillStyle = sp.cBg;
+        ctx.fillRect(px, cy - LINE_H / 2, sp.width, LINE_H);
+        ctx.fillStyle = sp.cFg;
+        ctx.fillText(sp.text, px + 1, cy);
+      }
+      px += sp.width;
+    }
+  }
+  ctx.restore();
+}
+
+// ── Animation loop ────────────────────────────────────────────────────────────
+let last = null;
+function frame(ts) {
+  if (layoutDirty) {
+    layoutDirty = false;
+    softViewportResize();
+  }
+  if (!last) last = ts;
+  const dt = Math.min((ts - last) / 1000, 0.05);
+  last = ts;
+
+  const rects = perimeterRects();
+
+  ctx.clearRect(0, 0, canvasW, canvasH);
+  ctx.fillStyle = combo.bg;
+  ctx.fillRect(0, 0, canvasW, canvasH);
+  setCanvasTextStyle();
+
+  const nR = rows.length;
+  const tReveal = ts - rowRevealT0;
+  const rowSlot = nR > 0 ? ROW_REVEAL_MS / nR : 0;
+  for (let i = 0; i < nR; i++) {
+    const r = rows[i];
+    r.x += r.rtl ? r.speed * dt : -r.speed * dt;
+    if (r.x > 0) r.x -= r.segW;
+    if (r.x <= -r.segW) r.x += r.segW;
+  }
+  tryPointerCuts(ts);
+  for (let i = 0; i < nR; i++) {
+    const r = rows[i];
+    if (tReveal < i * rowSlot) continue;
+    drawRow(r, rects, dt, i);
+  }
+
+  // Foreground: shed / pile (painted after marquee; same frame, in front of bg layer 1)
+  updateAndDrawShards(dt);
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ── Click to copy ─────────────────────────────────────────────────────────────
+let toastTimer;
+function showToast(x, y) {
+  clearTimeout(toastTimer);
+  toast.style.left = x+"px"; toast.style.top = y+"px";
+  toast.classList.remove("show"); void toast.offsetWidth;
+  toast.classList.add("show");
+  toastTimer = setTimeout(()=>toast.classList.remove("show"), 1800);
+}
+canvas.addEventListener("click", e=>navigator.clipboard.writeText(CMD).then(()=>showToast(e.clientX,e.clientY)));
+canvas.addEventListener("dblclick", () => applyColorScheme());
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.repeat) return;
+  e.preventDefault();
+  applyColorScheme();
+});
+</script>
+</body>
+</html>

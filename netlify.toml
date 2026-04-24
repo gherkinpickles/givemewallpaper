@@ -1,0 +1,9 @@
+[build]
+  command = "true"
+  publish = "."
+
+# Serve the pack page at the site root (so https://yoursite/ works)
+[[redirects]]
+  from = "/"
+  to = "/wallpaper-give.html"
+  status = 200

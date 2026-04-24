@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>genmedia.sh install</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { overflow: hidden; }
+.stage {
+  width: 100%;
+  height: 100vh;
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+.row-wrap {
+  position: absolute;
+  overflow: hidden;
+  height: 16px;
+  left: 0;
+  right: 0;
+}
+.row {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+  font-family: monospace;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  will-change: transform;
+  letter-spacing: -0.8px;
+}
+.row span {
+  display: inline-block;
+  padding: 0 0.5px;
+  line-height: 1;
+  transition: background 0.12s, color 0.12s;
+}
+.hl { padding: 1px 2px !important; transition: background 0.18s, color 0.18s; }
+.hl-inv { padding: 1px 2px !important; transition: background 0.18s, color 0.18s; }
+.gap { display: inline-block; flex-shrink: 0; }
+#toast {
+  position: fixed;
+  background: #000;
+  color: #fff;
+  font-family: monospace;
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s, transform 0.15s;
+  transform: translate(10px, -50%) scale(0.9);
+  white-space: nowrap;
+}
+#toast.show { opacity: 1; transform: translate(10px, -50%) scale(1); }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage"></div>
+<div id="toast">copied to clipboard</div>
+
+<script>
+const CMD = "curl https://genmedia.sh/install -fsS | bash";
+const stage = document.getElementById("stage");
+const toast = document.getElementById("toast");
+const H = window.innerHeight;
+const allHighlights = [];
+
+const cleanPalette = [
+  { hex: "#5718C0" }, { hex: "#115EF3" }, { hex: "#99EDFF" },
+  { hex: "#004012" }, { hex: "#403700" }, { hex: "#EC0648" },
+  { hex: "#AB77FF" }, { hex: "#96AFAC" }, { hex: "#ADFF00" },
+  { hex: "#FFFF00" }, { hex: "#F57EC3" }, { hex: "#C5E9FF" },
+  { hex: "#E5ECE7" }, { hex: "#F1FFD2" }, { hex: "#D9D7CC" },
+  { hex: "#FFC4D8" }, { hex: "#000000" }, { hex: "#FFFFFF" },
+];
+
+function luminance(hex) {
+  return [1,3,5].map(i => parseInt(hex.slice(i,i+2),16)).map(v => {
+    v /= 255;
+    return v <= 0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4);
+  }).reduce((s,v,i) => s + v*[0.2126,0.7152,0.0722][i], 0);
+}
+function contrast(a, b) {
+  const l1 = luminance(a), l2 = luminance(b);
+  return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
+}
+function pickCombo() {
+  const shuffled = [...cleanPalette].sort(() => Math.random()-0.5);
+  for (const bg of shuffled) {
+    const texts = cleanPalette.filter(c => c.hex !== bg.hex && contrast(bg.hex,c.hex) >= 4.5);
+    if (!texts.length) continue;
+    const text = texts[Math.floor(Math.random()*texts.length)];
+    const accents = cleanPalette.filter(c => c.hex !== bg.hex && c.hex !== text.hex && contrast(bg.hex,c.hex) >= 2.5);
+    const accent = accents.length ? accents[Math.floor(Math.random()*accents.length)] : {hex:"#99EDFF"};
+    const accentText = contrast(accent.hex,"#000000") >= 4.5 ? "#000000" : "#ffffff";
+    return { bg: bg.hex, text: text.hex, accent: accent.hex, accentText };
+  }
+  return { bg:"#ffffff", text:"#000000", accent:"#99EDFF", accentText:"#000000" };
+}
+
+const combo = pickCombo();
+stage.style.background = combo.bg;
+document.body.style.background = combo.bg;
+
+const styleEl = document.createElement("style");
+styleEl.textContent = `
+  .row { color: ${combo.text}; }
+  .hl { background: #000 !important; color: #fff !important; }
+  .hl.flash-off { background: transparent !important; color: ${combo.text} !important; }
+  .hl-inv { background: ${combo.accent} !important; color: ${combo.accentText} !important; }
+  .hl-inv.flash-off { background: ${combo.text} !important; color: ${combo.bg} !important; }
+  #toast { background: ${combo.text}; color: ${combo.bg}; }
+`;
+document.head.appendChild(styleEl);
+
+const speeds = [30, 50, 75, 110, 160, 220];
+const rows = [];
+const vw = window.innerWidth || 700;
+
+function buildContent(chars) {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === "GAP") {
+      const gap = document.createElement("span");
+      gap.className = "gap";
+      gap.style.width = chars[i+1] === "BIGGAP" ? (i++, (180+Math.random()*160)+"px") : (50+Math.random()*40)+"px";
+      frag.appendChild(gap);
+      continue;
+    }
+    if (chars[i] === "BIGGAP") continue;
+    const span = document.createElement("span");
+    const r = Math.random();
+    if (r < 0.03) { span.className="hl"; allHighlights.push(span); }
+    else if (r < 0.07) { span.className="hl-inv"; allHighlights.push(span); }
+    span.textContent = chars[i];
+    frag.appendChild(span);
+  }
+  return frag;
+}
+
+function makeChars() {
+  const chars = [];
+  const numClusters = 3 + Math.floor(Math.random()*3);
+  for (let c = 0; c < numClusters; c++) {
+    const reps = 3 + Math.floor(Math.random()*4);
+    for (let r = 0; r < reps; r++) {
+      CMD.split("").forEach(ch => chars.push(ch===" " ? "\u00a0" : ch));
+      if (Math.random() < 0.15) chars.push("GAP");
+    }
+    chars.push("GAP","BIGGAP");
+  }
+  return chars;
+}
+
+function estimateWidth(chars) {
+  let w = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i]==="GAP") { w += chars[i+1]==="BIGGAP" ? 260 : 70; }
+    else if (chars[i]!=="BIGGAP") { w += 11*0.52; }
+  }
+  return w;
+}
+
+let y = 0, rowIndex = 0;
+while (y < H + 20) {
+  const rtl = rowIndex % 2 === 1;
+  const chars = makeChars();
+  const segW = estimateWidth(chars);
+  const copies = Math.ceil(vw / segW) + 2;
+
+  const row = document.createElement("div");
+  row.className = "row";
+  for (let c = 0; c < copies; c++) {
+    const div = document.createElement("div");
+    div.style.cssText = "display:inline-flex;align-items:center;flex-shrink:0;";
+    div.appendChild(buildContent(chars));
+    row.appendChild(div);
+  }
+
+  const startX = -(Math.random() * segW);
+  const wrap = document.createElement("div");
+  wrap.className = "row-wrap";
+  wrap.style.top = y + "px";
+  wrap.appendChild(row);
+  stage.appendChild(wrap);
+
+  const speed = speeds[Math.floor(Math.random()*speeds.length)] + Math.random()*20;
+  rows.push({ el: row, rtl, speed, segW, x: startX });
+  row.style.transform = `translateX(${startX}px)`;
+
+  y += 11 + 8 + Math.floor(Math.random()*28);
+  rowIndex++;
+}
+
+function pulseHighlights() {
+  const count = 4 + Math.floor(Math.random()*5);
+  allHighlights.slice().sort(()=>Math.random()-0.5).slice(0,count).forEach(el => {
+    el.classList.add("flash-off");
+    setTimeout(() => el.classList.remove("flash-off"), 60+Math.random()*140);
+  });
+  setTimeout(pulseHighlights, 60+Math.random()*140);
+}
+pulseHighlights();
+
+let last = null;
+function animate(ts) {
+  if (!last) last = ts;
+  const dt = Math.min((ts-last)/1000, 0.05);
+  last = ts;
+  rows.forEach(r => {
+    r.x += r.rtl ? r.speed*dt : -r.speed*dt;
+    if (r.x > 0) r.x -= r.segW;
+    if (r.x <= -r.segW) r.x += r.segW;
+    r.el.style.transform = `translateX(${r.x}px)`;
+  });
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+let toastTimer;
+stage.addEventListener("click", (e) => {
+  navigator.clipboard.writeText(CMD).then(() => {
+    clearTimeout(toastTimer);
+    toast.style.left = e.clientX+"px";
+    toast.style.top = e.clientY+"px";
+    toast.classList.remove("show");
+    void toast.offsetWidth;
+    toast.classList.add("show");
+    toastTimer = setTimeout(()=>toast.classList.remove("show"), 1800);
+  });
+});
+</script>
+</body>
+</html>
