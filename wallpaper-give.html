@@ -13,11 +13,15 @@
       font-display: swap;
     }
     * { box-sizing: border-box; }
+    :root {
+      /* One surface color so letterboxing / art edges don’t read as a different “frame” */
+      --scene-bg: #050505;
+    }
     html, body {
       margin: 0;
       min-height: 100%;
       font-family: "HAL Timezone Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
-      background: #0f1115;
+      background: var(--scene-bg);
       color: #e8e8e8;
       -webkit-font-smoothing: antialiased;
       user-select: none;
@@ -44,7 +48,7 @@
       position: fixed;
       inset: 0;
       z-index: 100;
-      background: #0f1115;
+      background: var(--scene-bg);
       align-items: center;
       justify-content: center;
       text-align: center;
@@ -66,7 +70,8 @@
     .pack-scene {
       --line-pos: 16%;
       --separation: 10px; /* per half, total gap = ~2* at full split */
-      --pack-w: min(260px, 86vw);
+      /* Between “small” (260) and “large” (520): ~mid */
+      --pack-w: min(390px, 89vw);
       width: var(--pack-w);
       position: relative;
       -webkit-tap-highlight-color: transparent;
@@ -79,7 +84,8 @@
       aspect-ratio: 657 / 1024;
       border-radius: 8px;
       overflow: visible;
-      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+      /* Fills rounded-rect + gap behind art so it isn’t a lighter/different chip vs the page */
+      background: var(--scene-bg);
     }
     /** Full art, clipped: bottom half of card (moves down when torn) */
     .pack__botCluster {
@@ -159,7 +165,8 @@
       transition: none !important;
     }
     .pack__strip--drag {
-      filter: drop-shadow(2px 0 6px rgba(0, 0, 0, 0.25));
+      /* no drop-shadow — it read as a black edge / “frame” along the tear */
+      filter: none;
     }
     @keyframes packTearLinePulse {
       0%,
@@ -405,6 +412,16 @@
       var OPEN_EPS = 0.998;
       var COOLDOWN_MS = 24 * 60 * 60 * 1000; /* 24h; change e.g. to 60*1000 to test 1m */
       var STORAGE_KEY = "genmedia_wallpaper_pack_cooldown_until";
+      /** Set `?nocd=1` (or `?nocooldown=1`) in the URL to skip the 24h wait + cooldown screen (local testing). */
+      var COOLDOWN_DISABLED = (function () {
+        try {
+          var q = new URLSearchParams(window.location.search);
+          if (q.get("nocd") === "1" || q.get("nocooldown") === "1") {
+            return true;
+          }
+        } catch (e) { /* */ }
+        return false;
+      })();
 
       var WALLPAPERS = [
         { name: "A1.png", src: "wallpapers/A1.png" },
@@ -455,6 +472,9 @@
       }
 
       function setCooldownEnd() {
+        if (COOLDOWN_DISABLED) {
+          return 0;
+        }
         var end = Date.now() + COOLDOWN_MS;
         try {
           localStorage.setItem(STORAGE_KEY, String(end));
@@ -463,6 +483,9 @@
       }
 
       function isActiveCooldown() {
+        if (COOLDOWN_DISABLED) {
+          return false;
+        }
         return getCooldownEnd() > Date.now();
       }
 
@@ -613,6 +636,17 @@
           scene.removeAttribute("data-dragging");
         }
         pack.classList.remove("pack--dragging", "pack--spring-locked");
+        if (COOLDOWN_DISABLED) {
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+          } catch (e) { /* */ }
+          if (reduced) {
+            setProgress(0, false);
+          } else {
+            springTo(0, null);
+          }
+          return;
+        }
         setProgress(0, false);
         showCooldownView(setCooldownEnd());
       }
@@ -741,15 +775,24 @@
       }
 
       function initPage() {
-        var end = getCooldownEnd();
-        if (end > 0 && end <= Date.now()) {
+        if (COOLDOWN_DISABLED) {
           try {
             localStorage.removeItem(STORAGE_KEY);
           } catch (e) { /* */ }
+        } else {
+          var end = getCooldownEnd();
+          if (end > 0 && end <= Date.now()) {
+            try {
+              localStorage.removeItem(STORAGE_KEY);
+            } catch (e) { /* */ }
+          }
+          if (isActiveCooldown()) {
+            showCooldownView(getCooldownEnd());
+            setPackState();
+            return;
+          }
         }
-        if (isActiveCooldown()) {
-          showCooldownView(getCooldownEnd());
-        } else if (WALLPAPERS.length) {
+        if (WALLPAPERS.length) {
           setProgress(0, false);
         }
         setPackState();
